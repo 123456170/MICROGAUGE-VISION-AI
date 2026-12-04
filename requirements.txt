@@ -1,0 +1,7 @@
+streamlit
+numpy
+pandas
+opencv-python-headless
+pillow
+plotly
+reportlab
