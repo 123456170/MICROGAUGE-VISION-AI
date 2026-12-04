@@ -21,7 +21,7 @@ A learned U-Net engine slot exists; when weights are absent the system falls bac
 the classical engine automatically and says so in the UI (Level-3 degradation).
 
 Build 1.4.3 — integrated fixes:
-    * unique keys on every download_button (no duplicate element IDs across tabs)
+    * all cv2 text/shape drawing performed on uint8 frames (putText requires 8-bit)
     * bolt-hole overlay loop crash resolved
     * internal per-bolt fits excluded from tolerance rows (verdict correctness)
     * graceful MicroGaugeError banners instead of tracebacks
@@ -418,7 +418,12 @@ def render_scene(scen_label: str, seed: int, idx: int, size: int,
                  upp: float, live: bool, od_process: float | None = None,
                  hole_process: float | None = None):
     """Seeded synthetic micrograph of an annular precision part + scale bar.
-    Same (scenario, seed, idx) -> identical pixels. Returns (gray uint8, truth dict)."""
+    Same (scenario, seed, idx) -> identical pixels. Returns (gray uint8, truth dict).
+
+    NOTE: OpenCV drawing that includes text (putText) requires 8-bit images, so the
+    float32 compositing canvas is converted to uint8 before any text/shape drawing.
+    Photometric operations (illumination, noise) are done in float32 and re-clipped.
+    """
     sc = SCENARIOS[scen_label]
     rng = np.random.default_rng(seed * 100003 + idx)
     S = size
@@ -445,28 +450,30 @@ def render_scene(scen_label: str, seed: int, idx: int, size: int,
     cv2.fillPoly(canvas, [poly.astype(np.int32)], 185.0)
     polyh = np.stack([cx + Rh * np.cos(th), cy + Rh * np.sin(th)], 1) * SS
     cv2.fillPoly(canvas, [polyh.astype(np.int32)], 42.0)
-    bolt_centers = []
     for k in range(4):
         a = rot + k * math.pi / 2 + math.pi / 4
         bx, by = cx + Rbc * math.cos(a), cy + Rbc * math.sin(a)
-        bolt_centers.append((bx, by))
         cv2.circle(canvas, (int(bx * SS), int(by * SS)), int(Rb * SS), 42.0, -1)
-    img = cv2.resize(canvas, (S, S), interpolation=cv2.INTER_AREA)
+    img = cv2.resize(canvas, (S, S), interpolation=cv2.INTER_AREA)  # float32, anti-aliased
     yy, xx = np.mgrid[0:S, 0:S].astype(np.float32)
     rr = np.hypot(xx - cx, yy - cy)
     part_ring = ((rr < R * (1 + ecc + 0.1)) & (rr > Rh + 2)).astype(np.float32)
     img += part_ring * (4.0 * np.sin(rr * 0.55) + rng.normal(0, 1.6, (S, S)).astype(np.float32))
-    # scale bar + label (drawn before blur, as real optics would)
+
+    # --- convert to uint8 for all OpenCV text/shape drawing ---
+    img = np.clip(img, 0, 255).astype(np.uint8)
     bx0, by0 = 24, S - 36
-    cv2.rectangle(img, (bx0, by0), (bx0 + bar_len, by0 + 9), 235.0, -1)
+    cv2.rectangle(img, (bx0, by0), (bx0 + bar_len, by0 + 9), 235, -1)
     cv2.putText(img, f"{int(bar_um)} um", (bx0, by0 - 8),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.55, 235.0, 1, cv2.LINE_AA)
+                cv2.FONT_HERSHEY_SIMPLEX, 0.55, 235, 1, cv2.LINE_AA)
     if sc.get("occl"):
         cv2.ellipse(img, (bx0 + int(bar_len * 0.70), by0 + 4),
-                    (int(bar_len * 0.13), 15), 0, 0, 360, 30.0, -1)
+                    (int(bar_len * 0.13), 15), 0, 0, 360, 30, -1)
     if blur > 0.05:
-        img = cv2.GaussianBlur(img, (0, 0), blur)
-    # illumination field (gradient + hotspot + vignette)
+        img = cv2.GaussianBlur(img, (0, 0), blur)  # uint8 -> uint8
+
+    # --- illumination field in float32 ---
+    img = img.astype(np.float32)
     gx, gy = sc.get("grad", (0.06, -0.04))
     X = xx / S - 0.5; Y = yy / S - 0.5
     field = 1 + gx * X + gy * Y - 0.18 * (X * X + Y * Y)
@@ -476,21 +483,25 @@ def render_scene(scen_label: str, seed: int, idx: int, size: int,
     if live:
         field *= 1 + 0.03 * math.sin(idx * 0.21)
     img *= field
-    # dust, scratches, drifting mote
+
+    # --- dust / scratches / drifting mote drawn on uint8 ---
+    img = np.clip(img, 0, 255).astype(np.uint8)
     for _ in range(int(sc.get("dust", 5))):
         dx, dy = int(rng.integers(10, S - 10)), int(rng.integers(10, S - 60))
         cv2.circle(img, (dx, dy), int(rng.integers(2, 6)),
-                   float(58 + rng.choice([-28, 34])), -1)
+                   int(58 + rng.choice([-28, 34])), -1)
     for _ in range(int(sc.get("scratches", 0))):
         x1, y1 = int(rng.integers(0, S)), int(rng.integers(0, S))
         a = rng.uniform(0, 3.14); L = S * 0.5
-        cv2.line(img, (x1, y1), (int(x1 + L * math.cos(a)), int(y1 + L * math.sin(a))), 76.0, 1)
+        cv2.line(img, (x1, y1), (int(x1 + L * math.cos(a)), int(y1 + L * math.sin(a))), 76, 1)
     if live:
         mx = int(S * 0.18 + (idx * 1.3) % (S * 0.62))
         my = int(S * 0.24 + 30 * math.sin(idx * 0.07))
-        cv2.circle(img, (mx, my), 9, 36.0, -1)
+        cv2.circle(img, (mx, my), 9, 36, -1)
         img = cv2.GaussianBlur(img, (0, 0), 0.4)
-    img += rng.normal(0, sc.get("noise", 3.0), (S, S)).astype(np.float32)
+
+    # --- sensor noise in float32, final clip to uint8 ---
+    img = img.astype(np.float32) + rng.normal(0, sc.get("noise", 3.0), (S, S)).astype(np.float32)
     img = np.clip(img, 0, 255).astype(np.uint8)
     if sc.get("jpeg"):
         ok, enc = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 60])
@@ -1603,11 +1614,10 @@ def page_measurements(res: dict) -> None:
     c1, c2 = st.columns(2)
     c1.download_button("⬇ Measurements CSV", rows_dataframe(res).to_csv(index=False).encode(),
                        f"microgauge_{res['spec_id']}.csv", "text/csv", use_container_width=True,
-                       key="dl_meas_csv",
                        on_click=lambda: audit_log("EXPORT", kind="csv", specimen=res["spec_id"]))
     c2.download_button("⬇ Full result JSON (evidence + stages)", result_json(res),
                        f"microgauge_{res['spec_id']}.json", "application/json",
-                       use_container_width=True, key="dl_meas_json",
+                       use_container_width=True,
                        on_click=lambda: audit_log("EXPORT", kind="json", specimen=res["spec_id"]))
 
 
@@ -1743,7 +1753,7 @@ def page_batch(p: dict) -> None:
                  "truth_pass": "Truth pass", "ms": "ms"})
     st.dataframe(show.round(2), use_container_width=True, hide_index=True, height=300)
     st.download_button("⬇ Batch CSV (measurements + ground truth)", show.to_csv(index=False).encode(),
-                       f"microgauge_lot{lot_seed}.csv", "text/csv", key="dl_batch_csv",
+                       f"microgauge_lot{lot_seed}.csv", "text/csv",
                        on_click=lambda: audit_log("EXPORT", kind="batch_csv", seed=int(lot_seed)))
 
 
@@ -1782,21 +1792,18 @@ def page_reports(res: dict) -> None:
         pdf = build_pdf(res, rgb, approval)
         if pdf:
             st.download_button("⬇ PDF report (printable)", pdf, f"microgauge_{res['spec_id']}.pdf",
-                               "application/pdf", use_container_width=True, key="dl_rpt_pdf",
+                               "application/pdf", use_container_width=True,
                                on_click=lambda: audit_log("EXPORT", kind="pdf", specimen=res["spec_id"]))
         else:
-            st.button("⬇ PDF report", disabled=True, key="dl_rpt_pdf_missing",
-                      help="reportlab missing — pip install -r requirements.txt")
+            st.button("⬇ PDF report", disabled=True, help="reportlab missing — pip install -r requirements.txt")
         st.download_button("⬇ Printable HTML report", html_report(res, rgb, approval),
                            f"microgauge_{res['spec_id']}.html", "text/html", use_container_width=True,
-                           key="dl_rpt_html",
                            on_click=lambda: audit_log("EXPORT", kind="html", specimen=res["spec_id"]))
         st.download_button("⬇ Result JSON", result_json(res), f"microgauge_{res['spec_id']}.json",
-                           "application/json", use_container_width=True, key="dl_rpt_json",
+                           "application/json", use_container_width=True,
                            on_click=lambda: audit_log("EXPORT", kind="json", specimen=res["spec_id"]))
         st.download_button("⬇ Measurements CSV", rows_dataframe(res).to_csv(index=False).encode(),
                            f"microgauge_{res['spec_id']}.csv", "text/csv", use_container_width=True,
-                           key="dl_rpt_csv",
                            on_click=lambda: audit_log("EXPORT", kind="csv", specimen=res["spec_id"]))
         caps = st.session_state["_captures"]
         st.markdown(f"**📸 Captured frames ({len(caps)})**")
@@ -1804,8 +1811,7 @@ def page_reports(res: dict) -> None:
             cdf = pd.DataFrame(caps)
             st.dataframe(cdf, use_container_width=True, hide_index=True, height=150)
             st.download_button("⬇ Captures CSV", cdf.to_csv(index=False).encode(),
-                               "microgauge_captures.csv", "text/csv", use_container_width=True,
-                               key="dl_caps_csv")
+                               "microgauge_captures.csv", "text/csv", use_container_width=True)
         else:
             st.caption("No captures yet — press 📸 Capture on the live feed to freeze frames here.")
     st.markdown("---")
