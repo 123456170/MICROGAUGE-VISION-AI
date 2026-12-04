@@ -183,7 +183,7 @@ CSS = """
 html,body,[data-testid="stApp"]{background:radial-gradient(1100px 520px at 12% -6%,rgba(14,116,144,.28),transparent 60%),radial-gradient(900px 560px at 96% 108%,rgba(167,139,250,.16),transparent 60%),radial-gradient(700px 400px at 70% 8%,rgba(52,211,153,.07),transparent 55%),#050b14 !important;color:var(--ink);}
 [data-testid="stAppViewBlockContainer"]{padding-top:1.1rem;padding-bottom:3rem;max-width:1560px;}
 [data-testid="stHeader"]{background:transparent;}
-[data-testid="stToolbar"],[data-testid="stDecoration"],#MainMenu,footer{display:none;}
+[data-testid="stDecoration"],footer{display:none;}
 *{scrollbar-width:thin;scrollbar-color:#0e7490 #070f18;}
 ::-webkit-scrollbar{width:10px;height:10px;}
 ::-webkit-scrollbar-track{background:#070f18;border-radius:8px;}
